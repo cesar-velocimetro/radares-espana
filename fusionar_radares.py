@@ -6,10 +6,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-URL_RADARES_ANUNCIADOS = "https://" + "geiserx.github.io" + "/radares-anunciados-ha/feed.geojson"
-URL_NAP_DGT = "https://" + "nap.dgt.es" + "/datex2/dgt/PredefinedLocationsPublication/radares/content.xml"
+URL_RADARES_ANUNCIADOS = "https://geiserx.github.io/radares-anunciados-ha/feed.geojson"
+URL_NAP_DGT = "https://nap.dgt.es/datex2/dgt/PredefinedLocationsPublication/radares/content.xml"
 ARCHIVO_OSM_LOCAL = "radares_osm.geojson"
 ARCHIVO_SALIDA = "radares_unificados.json"
+
 DISTANCIA_DEDUPLICACION_METROS = 45.0
 
 CARDINALES = {
@@ -20,6 +21,7 @@ CARDINALES = {
     "nw": 315, "no": 315, "noroeste": 315, "nnw": 337, "nno": 337
 }
 
+
 def haversine_metros(lat1, lon1, lat2, lon2):
     r = 6371000.0
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -28,17 +30,21 @@ def haversine_metros(lat1, lon1, lat2, lon2):
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
+
 def calcular_bearing(lat1, lon1, lat2, lon2):
-    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
     dlambda = math.radians(lon2 - lon1)
     y = math.sin(dlambda) * math.cos(phi2)
     x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlambda)
     angulo = math.degrees(math.atan2(y, x))
     return int(round((angulo + 360.0) % 360.0)) % 360
 
+
 def diferencia_angular(b1, b2):
     diff = abs(b1 - b2) % 360
     return 360 - diff if diff > 180 else diff
+
 
 def descargar_con_reintentos(url, reintentos=3):
     for intento in range(reintentos):
@@ -51,13 +57,14 @@ def descargar_con_reintentos(url, reintentos=3):
                 raise e
             time.sleep(5 * (intento + 1))
 
+
 def extraer_bearing(props):
     for clave in ("camera:direction", "direction", "bearing", "angle", "course", "heading", "sentido"):
         val = props.get(clave)
         if val is None:
             continue
         texto = str(val).strip().lower()
-        primero = texto.split(";").pop(0).strip()
+        primero = texto.split(";")[0].strip()
         if primero in CARDINALES:
             return CARDINALES.get(primero)
         match = re.search(r"(-?\d+(?:\.\d+)?)", primero)
@@ -66,6 +73,7 @@ def extraer_bearing(props):
             if -360.0 <= deg <= 360.0:
                 return int(round((deg + 360.0) % 360.0)) % 360
     return None
+
 
 def extraer_velocidad(props):
     for clave in ("limit", "speed_limit", "maxspeed", "velocidad", "speed"):
@@ -84,14 +92,16 @@ def extraer_velocidad(props):
             return vel
     return None
 
+
 def clasificar_tipo(props):
     texto = json.dumps(props, ensure_ascii=False).lower()
     enforcement = str(props.get("enforcement", "")).lower()
+
     if enforcement == "stop" or '"stop"' in texto or "control de stop" in texto or "radar de stop" in texto:
         return "STOP"
     if any(p in texto for p in ("fin tramo", "final tramo", "fin de tramo", "final de tramo", "salida tramo")):
         return "TRAMO_FIN"
-    if "tramo" in texto or "average_speed" in texto or "section" in texto:
+    if any(p in texto for p in ("tramo", "average_speed", "section", "velocidad media", "media", "cvm")):
         return "TRAMO_INICIO"
     if "semaforo" in texto or "semáforo" in texto or "traffic_signals" in texto or "foto-rojo" in texto:
         return "SEMAFORO"
@@ -99,24 +109,32 @@ def clasificar_tipo(props):
         return "MOVIL"
     return "FIJO"
 
+
 def cargar_radares_anunciados():
     radares = []
     try:
         raw = descargar_con_reintentos(URL_RADARES_ANUNCIADOS)
         data = json.loads(raw.decode("utf-8"))
         for feat in data.get("features", []):
-            geom, props = feat.get("geometry", {}), feat.get("properties", {})
-            coords = list(geom.get("coordinates", []))
+            geom = feat.get("geometry", {})
+            props = feat.get("properties", {})
+            coords = geom.get("coordinates", [])
+
             if geom.get("type") == "Point" and len(coords) >= 2:
-                lon, lat = float(coords.pop(0)), float(coords.pop(0))
+                lon = float(coords[0])
+                lat = float(coords[1])
                 radares.append({
-                    "lat": round(lat, 6), "lon": round(lon, 6),
-                    "speed": extraer_velocidad(props), "type": clasificar_tipo(props),
-                    "bearing": extraer_bearing(props), "source": str(props.get("source", "ANUNCIADOS"))
+                    "lat": round(lat, 6),
+                    "lon": round(lon, 6),
+                    "speed": extraer_velocidad(props),
+                    "type": clasificar_tipo(props),
+                    "bearing": extraer_bearing(props),
+                    "source": str(props.get("source", "ANUNCIADOS"))
                 })
     except Exception as e:
         print(f"Aviso: No se pudo cargar Radares Anunciados: {e}")
     return radares
+
 
 def extraer_lat_lon_nodo(nodo):
     for elem in nodo.iter():
@@ -131,62 +149,114 @@ def extraer_lat_lon_nodo(nodo):
                 return round(lat, 6), round(lon, 6)
     return None, None
 
+
 def cargar_nap_dgt():
     radares = []
     try:
         xml_bytes = descargar_con_reintentos(URL_NAP_DGT)
         root = ET.fromstring(xml_bytes)
+
         for loc in root.iter():
             if loc.tag.endswith("predefinedLocation") and loc.attrib.get("id"):
-                nodo_from = next((c for c in loc.iter() if c.tag.endswith("from")), None)
-                nodo_to = next((c for c in loc.iter() if c.tag.endswith("to")), None)
+                nodo_from = None
+                nodo_to = None
+                for child in loc.iter():
+                    if child.tag.endswith("from"):
+                        nodo_from = child
+                    elif child.tag.endswith("to"):
+                        nodo_to = child
+
                 if nodo_from is not None and nodo_to is not None:
                     lat_ini, lon_ini = extraer_lat_lon_nodo(nodo_from)
                     lat_fin, lon_fin = extraer_lat_lon_nodo(nodo_to)
                     if lat_ini is not None and lat_fin is not None:
                         rumbo = calcular_bearing(lat_ini, lon_ini, lat_fin, lon_fin)
-                        clave = loc.attrib.get("id")
-                        radares.append({"lat": lat_ini, "lon": lon_ini, "speed": None, "type": "TRAMO_INICIO", "bearing": rumbo, "source": "DGT_NAP", "_dgt_pair_key": clave})
-                        radares.append({"lat": lat_fin, "lon": lon_fin, "speed": None, "type": "TRAMO_FIN", "bearing": rumbo, "source": "DGT_NAP", "_dgt_pair_key": clave})
+                        clave_pareja = loc.attrib.get("id")
+                        radares.append({
+                            "lat": lat_ini,
+                            "lon": lon_ini,
+                            "speed": None,
+                            "type": "TRAMO_INICIO",
+                            "bearing": rumbo,
+                            "source": "DGT_NAP",
+                            "_dgt_pair_key": clave_pareja
+                        })
+                        radares.append({
+                            "lat": lat_fin,
+                            "lon": lon_fin,
+                            "speed": None,
+                            "type": "TRAMO_FIN",
+                            "bearing": rumbo,
+                            "source": "DGT_NAP",
+                            "_dgt_pair_key": clave_pareja
+                        })
                 else:
                     lat, lon = extraer_lat_lon_nodo(loc)
                     if lat is not None and lon is not None:
-                        radares.append({"lat": lat, "lon": lon, "speed": None, "type": "FIJO", "bearing": None, "source": "DGT_NAP"})
+                        radares.append({
+                            "lat": lat,
+                            "lon": lon,
+                            "speed": None,
+                            "type": "FIJO",
+                            "bearing": None,
+                            "source": "DGT_NAP"
+                        })
     except Exception as e:
         print(f"Aviso: No se pudo cargar NAP DGT: {e}")
     return radares
+
 
 def cargar_osm_local():
     radares = []
     try:
         with open(ARCHIVO_OSM_LOCAL, "r", encoding="utf-8") as f:
             data = json.load(f)
+
         for feat in data.get("features", []):
-            geom, props = feat.get("geometry", {}), feat.get("properties", {})
-            coords = list(geom.get("coordinates", []))
-            if geom.get("type") == "Point" and len(coords) >= 2:
-                lon, lat = float(coords.pop(0)), float(coords.pop(0))
+            geom = feat.get("geometry", {})
+            props = feat.get("properties", {})
+            tipo_geom = geom.get("type")
+            coords = geom.get("coordinates", [])
+
+            if tipo_geom == "Point" and len(coords) >= 2:
+                lon = float(coords[0])
+                lat = float(coords[1])
+                tipo_radar = clasificar_tipo(props)
+                velocidad = extraer_velocidad(props)
+                rumbo = extraer_bearing(props)
+
+                # Filtro anti-fantasmas: descartar puntos FIJO de OSM sin velocidad ni orientación
+                if tipo_radar == "FIJO" and velocidad is None and rumbo is None:
+                    continue
+
                 radares.append({
-                    "lat": round(lat, 6), "lon": round(lon, 6),
-                    "speed": extraer_velocidad(props), "type": clasificar_tipo(props),
-                    "bearing": extraer_bearing(props), "source": "OSM"
+                    "lat": round(lat, 6),
+                    "lon": round(lon, 6),
+                    "speed": velocidad,
+                    "type": tipo_radar,
+                    "bearing": rumbo,
+                    "source": "OSM"
                 })
     except Exception as e:
         print(f"Aviso: No se pudo leer el GeoJSON de OSM: {e}")
     return radares
 
+
 def ordenar_pareja_por_rumbo(r1, r2):
-    b1, b2 = r1.get("bearing"), r2.get("bearing")
+    b1 = r1.get("bearing")
+    b2 = r2.get("bearing")
     rumbo_1_a_2 = calcular_bearing(r1.get("lat"), r1.get("lon"), r2.get("lat"), r2.get("lon"))
     rumbo_2_a_1 = calcular_bearing(r2.get("lat"), r2.get("lon"), r1.get("lat"), r1.get("lon"))
     ref = b1 if b1 is not None else b2
-    if ref is not None:
-        if diferencia_angular(ref, rumbo_2_a_1) < diferencia_angular(ref, rumbo_1_a_2):
-            return r2, r1, rumbo_2_a_1
+    if ref is not None and diferencia_angular(ref, rumbo_2_a_1) < diferencia_angular(ref, rumbo_1_a_2):
+        return r2, r1, rumbo_2_a_1
     return r1, r2, rumbo_1_a_2
 
+
 def emparejar_tramos(radares):
-    ya_emparejados, por_clave_dgt = set(), {}
+    ya_emparejados = set()
+    por_clave_dgt = {}
+
     for r in radares:
         clave = r.pop("_dgt_pair_key", None)
         if clave:
@@ -194,38 +264,46 @@ def emparejar_tramos(radares):
 
     for grupo in por_clave_dgt.values():
         if len(grupo) == 2:
-            r_a, r_b = grupo.pop(0), grupo.pop(0)
-            r_ini, r_fin, rumbo = ordenar_pareja_por_rumbo(r_a, r_b)
-            r_ini["type"], r_fin["type"] = "TRAMO_INICIO", "TRAMO_FIN"
-            r_ini["pair_id"], r_fin["pair_id"] = r_fin.get("id"), r_ini.get("id")
+            r_ini, r_fin, rumbo = ordenar_pareja_por_rumbo(grupo[0], grupo[1])
+            r_ini["type"] = "TRAMO_INICIO"
+            r_fin["type"] = "TRAMO_FIN"
+            r_ini["pair_id"] = r_fin.get("id")
+            r_fin["pair_id"] = r_ini.get("id")
             if r_ini.get("bearing") is None:
                 r_ini["bearing"] = rumbo
             if r_fin.get("bearing") is None:
                 r_fin["bearing"] = rumbo
-            ya_emparejados.update((r_ini.get("id"), r_fin.get("id")))
+            ya_emparejados.add(r_ini.get("id"))
+            ya_emparejados.add(r_fin.get("id"))
 
     tramos = [r for r in radares if r.get("type") in ("TRAMO_INICIO", "TRAMO_FIN") and r.get("id") not in ya_emparejados]
+
     for i, r1 in enumerate(tramos):
         if r1.get("id") in ya_emparejados:
             continue
-        mejor_pareja, mejor_dist = None, 35000.0
+        mejor_pareja = None
+        mejor_dist = 35000.0
+
         for r2 in tramos[i + 1:]:
             if r2.get("id") in ya_emparejados:
                 continue
             dist = haversine_metros(r1.get("lat"), r1.get("lon"), r2.get("lat"), r2.get("lon"))
             if 250.0 <= dist <= mejor_dist:
                 vel_ok = (r1.get("speed") == r2.get("speed")) or (r1.get("speed") is None) or (r2.get("speed") is None)
-                b1, b2 = r1.get("bearing"), r2.get("bearing")
-                rumbo_ok = True
-                if b1 is not None and b2 is not None and diferencia_angular(b1, b2) > 50:
-                    rumbo_ok = False
+                b1 = r1.get("bearing")
+                b2 = r2.get("bearing")
+                rumbo_ok = not (b1 is not None and b2 is not None and diferencia_angular(b1, b2) > 50)
                 if vel_ok and rumbo_ok:
-                    mejor_dist, mejor_pareja = dist, r2
+                    mejor_dist = dist
+                    mejor_pareja = r2
 
         if mejor_pareja is not None:
             r_ini, r_fin, rumbo = ordenar_pareja_por_rumbo(r1, mejor_pareja)
-            r_ini["type"], r_fin["type"] = "TRAMO_INICIO", "TRAMO_FIN"
-            r_ini["pair_id"], r_fin["pair_id"] = r_fin.get("id"), r_ini.get("id")
+            r_ini["type"] = "TRAMO_INICIO"
+            r_fin["type"] = "TRAMO_FIN"
+            r_ini["pair_id"] = r_fin.get("id")
+            r_fin["pair_id"] = r_ini.get("id")
+
             vel_compartida = r_ini.get("speed") or r_fin.get("speed")
             if vel_compartida is not None:
                 r_ini["speed"] = vel_compartida
@@ -234,11 +312,14 @@ def emparejar_tramos(radares):
                 r_ini["bearing"] = rumbo
             if r_fin.get("bearing") is None:
                 r_fin["bearing"] = rumbo
-            ya_emparejados.update((r_ini.get("id"), r_fin.get("id")))
+
+            ya_emparejados.add(r_ini.get("id"))
+            ya_emparejados.add(r_fin.get("id"))
 
     for r in radares:
         if r.get("type") in ("TRAMO_INICIO", "TRAMO_FIN") and r.get("id") not in ya_emparejados:
             r["type"] = "FIJO"
+
 
 def fusionar(listas_priorizadas):
     unificados = []
@@ -246,37 +327,63 @@ def fusionar(listas_priorizadas):
         for candidato in lista:
             es_duplicado = False
             for existente in unificados:
-                if haversine_metros(existente.get("lat"), existente.get("lon"), candidato.get("lat"), candidato.get("lon")) <= DISTANCIA_DEDUPLICACION_METROS:
-                    b_ex, b_ca = existente.get("bearing"), candidato.get("bearing")
+                dist = haversine_metros(
+                    existente.get("lat"), existente.get("lon"),
+                    candidato.get("lat"), candidato.get("lon")
+                )
+                if dist <= DISTANCIA_DEDUPLICACION_METROS:
+                    b_ex = existente.get("bearing")
+                    b_ca = candidato.get("bearing")
                     if b_ex is not None and b_ca is not None and diferencia_angular(b_ex, b_ca) > 120:
                         continue
+
                     es_duplicado = True
                     if existente.get("speed") is None and candidato.get("speed") is not None:
                         existente["speed"] = candidato.get("speed")
                     if existente.get("bearing") is None and candidato.get("bearing") is not None:
                         existente["bearing"] = candidato.get("bearing")
-                    if existente.get("type") == "FIJO" and candidato.get("type") != "FIJO":
+                    # Prevalece siempre el tipo TRAMO sobre FIJO
+                    if candidato.get("type") in ("TRAMO_INICIO", "TRAMO_FIN"):
+                        existente["type"] = candidato.get("type")
+                    elif existente.get("type") == "FIJO" and candidato.get("type") != "FIJO":
                         existente["type"] = candidato.get("type")
                     if "_dgt_pair_key" in candidato and "_dgt_pair_key" not in existente:
                         existente["_dgt_pair_key"] = candidato.get("_dgt_pair_key")
                     break
+
             if not es_duplicado:
                 candidato["id"] = len(unificados) + 1
                 unificados.append(candidato)
+
     emparejar_tramos(unificados)
     return unificados
 
-anunciados, dgt, osm = cargar_radares_anunciados(), cargar_nap_dgt(), cargar_osm_local()
-resultado = fusionar((anunciados, dgt, osm))
-conteo_tipos, con_bearing = {}, 0
-for r in resultado:
-    t = r.get("type")
-    conteo_tipos[t] = conteo_tipos.get(t, 0) + 1
-    if r.get("bearing") is not None:
-        con_bearing += 1
 
-print(f"Anunciados: {len(anunciados)} | DGT: {len(dgt)} | OSM (Iberia): {len(osm)}", flush=True)
-print(f"Total únicos: {len(resultado)} (Con orientación: {con_bearing}) -> Desglose: {conteo_tipos}", flush=True)
+if __name__ == "__main__":
+    anunciados = cargar_radares_anunciados()
+    dgt = cargar_nap_dgt()
+    osm = cargar_osm_local()
 
-with open(ARCHIVO_SALIDA, "w", encoding="utf-8") as f:
-    json.dump({"updated_at": datetime.now(timezone.utc).isoformat(), "total": len(resultado), "with_bearing": con_bearing, "by_type": conteo_tipos, "radars": resultado}, f, ensure_ascii=False, separators=(",", ":"))
+    resultado = fusionar((anunciados, dgt, osm))
+
+    conteo_tipos = {}
+    con_bearing = 0
+    for r in resultado:
+        t = r.get("type")
+        conteo_tipos[t] = conteo_tipos.get(t, 0) + 1
+        if r.get("bearing") is not None:
+            con_bearing += 1
+
+    print(f"Anunciados: {len(anunciados)} | DGT: {len(dgt)} | OSM (Iberia): {len(osm)}", flush=True)
+    print(f"Total únicos: {len(resultado)} (Con orientación: {con_bearing}) -> Desglose: {conteo_tipos}", flush=True)
+
+    salida = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "total": len(resultado),
+        "with_bearing": con_bearing,
+        "by_type": conteo_tipos,
+        "radars": resultado
+    }
+
+    with open(ARCHIVO_SALIDA, "w", encoding="utf-8") as f:
+        json.dump(salida, f, ensure_ascii=False, separators=(",", ":"))
