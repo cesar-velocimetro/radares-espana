@@ -26,11 +26,15 @@ jobs:
 
       - name: Descargar extractos de Iberia y filtrar radares
         run: |
+          set -euo pipefail
           SUB1="download"
           DOM1="geofabrik.de"
           SUB2="download"
           DOM2="openstreetmap.fr"
-          FILTROS="n/highway=speed_camera n/enforcement=traffic_signals n/enforcement=stop r/enforcement=average_speed r/enforcement=traffic_signals r/enforcement=maxspeed r/enforcement=stop"
+          # Ampliar cobertura de nodos con cámaras/control de velocidad.
+          # El script Python consume únicamente geometrías Point; vías y relaciones
+          # quedan disponibles en el GeoJSON, pero no se convierten en radares.
+          FILTROS="n/highway=speed_camera n/enforcement=maxspeed n/enforcement=average_speed n/enforcement=traffic_signals n/enforcement=stop w/enforcement=maxspeed w/enforcement=average_speed w/enforcement=traffic_signals w/enforcement=stop r/enforcement=average_speed r/enforcement=traffic_signals r/enforcement=maxspeed r/enforcement=stop"
           
           for PAIS in spain portugal andorra; do
             URL1="https://${SUB1}.${DOM1}/europe/${PAIS}-latest.osm.pbf"
@@ -49,18 +53,24 @@ jobs:
 
       - name: Ejecutar fusión y deduplicación
         run: |
+          set -euo pipefail
           python -u fusionar_radares.py
           rm radares_osm.geojson
 
       - name: Guardar radares_unificados.json en el repositorio
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git reset --soft origin/main
           git add radares_unificados.json
-          git commit -m "Actualización automática de radares Iberia" || exit 0
-          git push origin main
+          if git diff --cached --quiet; then
+            echo "Sin cambios en radares_unificados.json"
+            exit 0
+          fi
+          git commit -m "Actualización automática de radares Iberia"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
 
       - name: Limpiar ejecuciones antiguas de Actions
         if: always()
