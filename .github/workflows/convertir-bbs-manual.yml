@@ -4,37 +4,52 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   convertir:
     runs-on: ubuntu-latest
     steps:
+      - name: Comprobar rama de publicación
+        run: |
+          if [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+            echo 'Ejecuta este workflow desde la rama main.' >&2
+            exit 1
+          fi
+
       - name: Obtener archivos
         uses: actions/checkout@v4
+
       - name: Preparar Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Convertir exportación RadarDroid
+
+      - name: Convertir exportación Radares
         run: python convertir_bbs.py --input radares.txt --output radares_unificados.json --report informe_conversion_bbs.json
+
       - name: Verificar estructura y parejas
         run: |
           python - <<'PY'
           import json
           from collections import defaultdict
-          data = json.load(open('radares_unificados.json', encoding='utf-8'))
+
+          with open('radares_unificados.json', encoding='utf-8') as f:
+              data = json.load(f)
           radars = data['radars']
-          assert radars and len(radars) == data['total']
-          assert len({r['id'] for r in radars}) == len(radars)
+          assert radars and len(radars) == data['total'], 'Total inválido'
+          assert len({r['id'] for r in radars}) == len(radars), 'IDs duplicados'
           pairs = defaultdict(list)
           for r in radars:
-              if r['type'].startswith('TRAMO_'):
+              if r['type'] in ('TRAMO_INICIO', 'TRAMO_FIN'):
+                  assert r.get('pair_id'), 'Tramo sin pair_id'
                   pairs[r['pair_id']].append(r['type'])
-          assert all(sorted(v) == ['TRAMO_FIN', 'TRAMO_INICIO'] for v in pairs.values())
+          assert pairs, 'No se han generado tramos'
+          assert all(sorted(v) == ['TRAMO_FIN', 'TRAMO_INICIO'] for v in pairs.values()), 'Parejas inválidas'
           print('Validado:', len(radars), 'radares y', len(pairs), 'tramos')
           PY
-      - name: Descargar resultado desde Actions
+
+      - name: Guardar copia e informe en Actions
         uses: actions/upload-artifact@v4
         with:
           name: json-bbs-velocimetro
@@ -42,3 +57,16 @@ jobs:
             radares_unificados.json
             informe_conversion_bbs.json
           retention-days: 7
+
+      - name: Sobrescribir radares_unificados.json en GitHub
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- radares_unificados.json
+          if git diff --cached --quiet; then
+            echo 'El JSON no ha cambiado.'
+            exit 0
+          fi
+          git commit -m "Actualizar radares_unificados.json desde BBS"
+          git push origin HEAD:main
