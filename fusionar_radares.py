@@ -14,7 +14,9 @@ ARCHIVO_OSM_LOCAL = "radares_osm.geojson"
 ARCHIVO_SALIDA = "radares_unificados.json"
 
 DISTANCIA_DEDUPLICACION_METROS = 45.0
-TIPOS_ADMITIDOS = {"FIJO", "TRAMO_INICIO", "TRAMO_FIN", "SEMAFORO", "STOP"}
+TIPOS_ADMITIDOS = {"FIJO", "TRAMO_INICIO", "TRAMO_FIN", "SEMAFORO", "STOP", "MOVIL"}
+# Procedencias que identifican ubicaciones móviles en el agregador.
+FUENTES_MOVILES = {"leon", "donostia_movil", "madrid_multas", "barcelona_multas", "sct_remolc"}
 # Bounds amplios de Iberia; no equivalen a comprobar que el radar esté sobre una carretera.
 LIMITES_IBERIA = (35.0, 44.5, -10.0, 5.0)
 
@@ -120,6 +122,13 @@ def extraer_velocidad(props):
 
 
 def clasificar_tipo(props):
+    fuente = str(props.get("source") or "").strip().lower()
+    if fuente in FUENTES_MOVILES:
+        return "MOVIL"
+    # En feeds municipales, la indicación explícita de móvil tiene prioridad.
+    valores_moviles = " ".join(str(props.get(k) or "").lower() for k in ("radar_type", "camera:type", "category", "enforcement", "type", "name", "description"))
+    if re.search(r"\b(?:m[oó]vil(?:es)?|mobile|remolque|remolc)\b", valores_moviles):
+        return "MOVIL"
     # Clasificación por atributos semánticos, no por cualquier texto de properties.
     valores = [str(props.get(k) or "").strip().lower() for k in
                ("enforcement", "highway", "type", "radar_type", "camera:type", "category")]
@@ -263,6 +272,10 @@ def emparejar_tramos(radares):
     if sin_pareja:
         print(f"Aviso: {len(sin_pareja)} puntos de tramo sin pareja verificable; "
               "se excluyen, no se convierten en radares FIJO", flush=True)
+    # Se conservan fuera del JSON operativo, y se informan por fuente para
+    # depuración; no fingir que son radares fijos o parejas verificadas.
+    from collections import Counter
+    print("Tramos sin pareja por fuente:", dict(Counter(r["source"] for r in sin_pareja)), flush=True)
     return [r for r in radares if r not in sin_pareja]
 
 
@@ -317,6 +330,8 @@ if __name__ == "__main__":
     osm = cargar_osm_local()
 
     resultado = fusionar((anunciados, dgt, osm))
+    if not any(r["type"] == "MOVIL" for r in resultado):
+        raise ValueError("No se ha conservado ningún radar móvil; revisar clasificación")
 
     conteo_tipos = {}
     con_bearing = 0
