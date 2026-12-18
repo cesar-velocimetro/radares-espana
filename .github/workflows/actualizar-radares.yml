@@ -44,20 +44,28 @@ jobs:
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -A "RadaresIberiaSync/1.0" "${URL2}" -o "${PAIS}.osm.pbf"
             
             osmium tags-filter "${PAIS}.osm.pbf" ${FILTROS} -o "rad_${PAIS}.osm.pbf"
-            rm "${PAIS}.osm.pbf"
           done
           
           osmium merge rad_spain.osm.pbf rad_portugal.osm.pbf rad_andorra.osm.pbf -o radares_iberia.osm.pbf
-          osmium export radares_iberia.osm.pbf -o radares_osm.geojson
-          rm rad_*.osm.pbf radares_iberia.osm.pbf
+          python -u extraer_asociaciones_osm.py radares_iberia.osm.pbf spain.osm.pbf portugal.osm.pbf andorra.osm.pbf
+          osmium export radares_iberia.osm.pbf --add-unique-id=type_id -o radares_osm.geojson
+          rm rad_*.osm.pbf radares_iberia.osm.pbf spain.osm.pbf portugal.osm.pbf andorra.osm.pbf
 
       - name: Ejecutar fusión y deduplicación
         run: |
           set -euo pipefail
           python -u fusionar_radares.py
-          rm radares_osm.geojson
+          rm radares_osm.geojson radares_osm_asociaciones.json
+
+      - name: Conservar JSON de prueba
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: radares-prueba
+          path: radares_unificados.json
 
       - name: Guardar radares_unificados.json en el repositorio
+        if: github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -73,7 +81,7 @@ jobs:
           git push origin HEAD:main
 
       - name: Limpiar ejecuciones antiguas de Actions
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         uses: Mattraks/delete-workflow-runs@v2
         with:
           token: ${{ github.token }}
