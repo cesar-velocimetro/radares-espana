@@ -1,4 +1,4 @@
-name: Generar Base de Datos de Radares pruebas
+name: Generar Base de Datos de Radares
 
 on:
   schedule:
