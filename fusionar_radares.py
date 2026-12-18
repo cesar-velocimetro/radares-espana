@@ -8,9 +8,12 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
+# pruebas
+
 URL_RADARES_ANUNCIADOS = "https://geiserx.github.io/radares-anunciados-ha/feed.geojson"
 URL_NAP_DGT = "https://nap.dgt.es/datex2/dgt/PredefinedLocationsPublication/radares/content.xml"
 ARCHIVO_OSM_LOCAL = "radares_osm.geojson"
+ARCHIVO_ASOCIACIONES_OSM = "radares_osm_asociaciones.json"
 ARCHIVO_SALIDA = "radares_unificados.json"
 
 DISTANCIA_DEDUPLICACION_METROS = 45.0
@@ -226,6 +229,11 @@ def cargar_nap_dgt():
 
 
 def cargar_osm_local():
+    # Admitir también el GeoJSON anterior, sin información de relaciones.
+    asociaciones = {}
+    if os.path.exists(ARCHIVO_ASOCIACIONES_OSM):
+        with open(ARCHIVO_ASOCIACIONES_OSM, encoding="utf-8") as f:
+            asociaciones = json.load(f)
     with open(ARCHIVO_OSM_LOCAL, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict) or not isinstance(data.get("features"), list):
@@ -243,8 +251,15 @@ def cargar_osm_local():
         # Mantener el filtro conservador ya existente para puntos OSM sin atributos.
         if tipo == "FIJO" and velocidad is None and rumbo is None:
             continue
-        radares.append({"lat": pos[0], "lon": pos[1], "speed": velocidad,
-                        "type": tipo, "bearing": rumbo, "source": "OSM"})
+        radar = {"lat": pos[0], "lon": pos[1], "speed": velocidad,
+                 "type": tipo, "bearing": rumbo, "source": "OSM"}
+        id_osm = re.fullmatch(r"n(\d+)", str(feat.get("id", "")))
+        if id_osm:
+            nodo = id_osm.group(1)
+            radar["osm"] = {"node_id": int(nodo),
+                            "match": "direct",
+                            "relations": asociaciones.get(nodo, [])}
+        radares.append(radar)
     if not radares:
         raise ValueError("El archivo OSM no ha producido radares válidos")
     return radares
@@ -281,6 +296,15 @@ def emparejar_tramos(radares):
 
 def fusionar(listas_priorizadas):
     unificados = []
+    # Solo enriquecer duplicados procedentes del agregador OSM si la
+    # coincidencia de coordenadas y tipo es exacta y el nodo es único.
+    listas_priorizadas = tuple(listas_priorizadas)
+    nodos_por_posicion = {}
+    for lista in listas_priorizadas:
+        for radar in lista:
+            if radar.get("osm"):
+                clave = (radar["lat"], radar["lon"], radar["type"])
+                nodos_por_posicion.setdefault(clave, set()).add(radar["osm"]["node_id"])
     for lista in listas_priorizadas:
         for candidato in lista:
             if candidato["type"] not in TIPOS_ADMITIDOS:
@@ -311,6 +335,16 @@ def fusionar(listas_priorizadas):
                 nuevo["id"] = len(unificados) + 1
                 unificados.append(nuevo)
             else:
+                metadata = candidato.get("osm")
+                clave = (candidato["lat"], candidato["lon"], candidato["type"])
+                if (metadata and duplicado.get("source", "").strip().lower() == "osm"
+                        and not duplicado.get("osm")
+                        and (duplicado["lat"], duplicado["lon"], duplicado["type"]) == clave
+                        and len(nodos_por_posicion.get(clave, ())) == 1
+                        and all(duplicado.get(campo) is None or candidato.get(campo) is None
+                                or duplicado[campo] == candidato[campo]
+                                for campo in ("speed", "bearing"))):
+                    duplicado["osm"] = {**metadata, "match": "exact_position"}
                 for campo in ("speed", "bearing"):
                     if duplicado.get(campo) is None and candidato.get(campo) is not None:
                         duplicado[campo] = candidato[campo]
