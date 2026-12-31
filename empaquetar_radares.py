@@ -1,6 +1,7 @@
 """Junta radares.txt (BBS) y radares_unificados.json en radares_maestro.json sin mezclarlos.
 
-No elige, deduplica ni corrige radares: eso lo sigue haciendo la app, que conoce el mapa instalado.
+No elige ni deduplica radares: eso lo sigue haciendo la app, que conoce el mapa instalado.
+Solo corrige las erratas de nombre anotadas en CORRECCIONES_NOMBRE.
 Si algo no cuadra, termina con error y deja publicado el maestro anterior.
 """
 import hashlib
@@ -17,6 +18,10 @@ ARCHIVO_SALIDA = "radares_maestro.json"
 FORMATO = 1
 CAMPOS_BBS = ["longitud", "latitud", "nombre", "tipo", "velocidad", "tipo_direccion", "direccion", "grupo"]
 CAIDA_MAXIMA = 0.10
+
+# Erratas de BBS: comienzo del nombre publicado -> comienzo correcto.
+# La "AV-651" no está en el mapa; por las coordenadas de esos radares pasa la AV-561.
+CORRECCIONES_NOMBRE = {"AV-651 kilómetro ": "AV-561 kilómetro "}
 
 # Las mismas reglas que CatalogoRadaresBbs.kt: la app rechaza el fichero entero si una línea no las cumple.
 MARCA = ";RADARDROID"
@@ -47,6 +52,9 @@ def leer_registro(linea):
     lon, lat, nombre, tipo, velocidad, tipo_direccion, direccion, grupo = campos.groups()
     if nombre.startswith('"'):
         nombre = nombre[1:-1].replace('""', '"')
+    for errata, correcto in CORRECCIONES_NOMBRE.items():
+        if nombre.startswith(errata):
+            nombre = correcto + nombre[len(errata):]
     registro = [decimal(lon), decimal(lat), nombre, entero(tipo), entero(velocidad),
                 entero(tipo_direccion), entero(direccion), entero(grupo)]
     if not (-180 <= registro[0] <= 180 and -90 <= registro[1] <= 90 and registro[3] > 0
