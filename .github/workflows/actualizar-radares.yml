@@ -82,6 +82,32 @@ jobs:
           git rebase FETCH_HEAD
           git push origin "HEAD:refs/heads/$RAMA"
 
+      - name: Generar y guardar radares_maestro.json
+        if: github.ref_type == 'branch'
+        env:
+          RAMA: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Si otro trabajo publica a la vez, se regenera sobre lo último en lugar de fusionar JSON.
+          for intento in 1 2 3; do
+            git fetch origin "$RAMA"
+            git reset --hard FETCH_HEAD
+            python -u empaquetar_radares.py
+            git add radares_maestro.json
+            if git diff --cached --quiet; then
+              exit 0
+            fi
+            git commit -m "Actualización del maestro de radares"
+            if git push origin "HEAD:refs/heads/$RAMA"; then
+              exit 0
+            fi
+          done
+          exit 1
+
       - name: Limpiar ejecuciones antiguas de Actions
         if: always() && github.ref == 'refs/heads/main'
         uses: Mattraks/delete-workflow-runs@v2
